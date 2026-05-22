@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MD-CSV変換</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+.wrap{padding:1rem 0;display:flex;flex-direction:column;gap:0.75rem}
+.mode-bar{display:flex;border:0.5px solid var(--color-border-secondary);border-radius:var(--border-radius-md);overflow:hidden;width:fit-content}
+.mode-btn{font-size:13px;padding:5px 16px;background:transparent;border:none;color:var(--color-text-secondary);cursor:pointer;font-family:var(--font-sans)}
+.mode-btn.active{background:var(--color-background-secondary);color:var(--color-text-primary);font-weight:500}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0.75rem}
+.pane{display:flex;flex-direction:column;gap:6px}
+.pane-label{font-size:12px;font-weight:500;color:var(--color-text-secondary);letter-spacing:0.06em;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center}
+textarea{width:100%;height:160px;resize:vertical;border:0.5px solid var(--color-border-tertiary);border-radius:var(--border-radius-md);padding:8px 10px;font-family:var(--font-mono);font-size:12px;line-height:1.5;color:var(--color-text-primary);background:var(--color-background-primary);white-space:pre;overflow-x:auto;overflow-y:auto;word-wrap:normal;word-break:normal}
+textarea:focus{outline:none;border-color:var(--color-border-primary)}
+textarea[readonly]{background:var(--color-background-secondary);cursor:default}
+.controls{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+select{font-size:12px;padding:4px 6px;border-radius:var(--border-radius-md);border:0.5px solid var(--color-border-tertiary);background:var(--color-background-primary);color:var(--color-text-primary)}
+.btn{font-size:12px;padding:4px 10px;border-radius:var(--border-radius-md);border:0.5px solid var(--color-border-secondary);background:transparent;color:var(--color-text-primary);cursor:pointer;font-family:var(--font-sans)}
+.btn:hover{background:var(--color-background-secondary)}
+.badge{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--color-background-secondary);color:var(--color-text-secondary);border:0.5px solid var(--color-border-tertiary)}
+.err{font-size:11px;color:var(--color-text-danger)}
+.hidden{display:none}
+.out-actions{display:flex;gap:6px}
+</style>
+<h2 class="sr-only">CSV ↔ Markdown テーブル双方向変換ツール</h2>
+<div class="wrap">
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <div class="mode-bar">
+      <button class="mode-btn active" id="btnCSV">CSV → MD</button>
+      <button class="mode-btn" id="btnMD">MD → CSV</button>
+    </div>
+    <div class="controls" id="csvOpts">
+      <select id="sep"><option value=",">カンマ</option><option value="	">タブ</option><option value=";">セミコロン</option><option value="|">パイプ</option></select>
+      <select id="align"><option value="left">左揃え</option><option value="center">中央</option><option value="right">右揃え</option></select>
+      <label style="font-size:12px;color:var(--color-text-secondary);display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" id="header" checked> ヘッダーあり</label>
+    </div>
+    <div class="controls hidden" id="mdOpts">
+      <select id="outSep"><option value=",">カンマ</option><option value="	">タブ</option><option value=";">セミコロン</option></select>
+    </div>
+    <label class="btn" style="cursor:pointer"><i class="ti ti-upload" aria-hidden="true"></i> ファイル<input type="file" id="fileInput" accept=".csv,.tsv,.txt,.md" style="display:none"></label>
+  </div>
+  <div class="row">
+    <div class="pane">
+      <div class="pane-label"><span id="inLabel">CSV 入力</span></div>
+      <textarea id="inArea" wrap="off"></textarea>
+      <div class="err" id="errMsg"></div>
+    </div>
+    <div class="pane">
+      <div class="pane-label">
+        <span id="outLabel">Markdown 出力</span>
+        <div class="out-actions">
+          <button class="btn" id="copyBtn"><i class="ti ti-copy" aria-hidden="true"></i> コピー</button>
+          <button class="btn" id="dlBtn"><i class="ti ti-download" aria-hidden="true"></i> DL</button>
+        </div>
+      </div>
+      <textarea id="outArea" readonly wrap="off"></textarea>
+      <div style="display:flex;gap:6px"><span class="badge" id="rowBadge">— 行</span><span class="badge" id="colBadge">— 列</span></div>
+    </div>
+  </div>
+</div>
+</style>
+<script>
+const inArea=document.getElementById('inArea'),outArea=document.getElementById('outArea');
+const sepSel=document.getElementById('sep'),alignSel=document.getElementById('align'),headerChk=document.getElementById('header');
+const outSepSel=document.getElementById('outSep');
+const copyBtn=document.getElementById('copyBtn'),dlBtn=document.getElementById('dlBtn'),errMsg=document.getElementById('errMsg');
+const rowBadge=document.getElementById('rowBadge'),colBadge=document.getElementById('colBadge');
+const fileInput=document.getElementById('fileInput');
+const btnCSV=document.getElementById('btnCSV'),btnMD=document.getElementById('btnMD');
+const csvOpts=document.getElementById('csvOpts'),mdOpts=document.getElementById('mdOpts');
+const inLabel=document.getElementById('inLabel'),outLabel=document.getElementById('outLabel');
+let mode='csv2md';
+
+function parseCSVLine(line,sep){
+  if(sep===','){
+    const r=[];let inQ=false,cur='';
+    for(let i=0;i<line.length;i++){const c=line[i];if(c==='"'){inQ=!inQ}else if(c===sep&&!inQ){r.push(cur.trim());cur=''}else{cur+=c}}
+    r.push(cur.trim());return r;
+  }
+  return line.split(sep).map(s=>s.trim());
+}
+
+function csv2md(){
+  const raw=inArea.value.trim();errMsg.textContent='';
+  if(!raw){outArea.value='';rowBadge.textContent='— 行';colBadge.textContent='— 列';return}
+  const sep=sepSel.value,align=alignSel.value,hasHeader=headerChk.checked;
+  const rows=raw.split(/\r?\n/).filter(l=>l.trim()).map(l=>parseCSVLine(l,sep));
+  const maxCols=Math.max(...rows.map(r=>r.length));
+  const padded=rows.map(r=>{while(r.length<maxCols)r.push('');return r});
+  const alignChar=align==='left'?':---':align==='right'?'---:':':---:';
+  const header=hasHeader?padded[0]:Array.from({length:maxCols},(_,i)=>`col${i+1}`);
+  const dataRows=hasHeader?padded.slice(1):padded;
+  let out='|'+header.map(h=>` ${h} `).join('|')+'|\n';
+  out+='|'+Array(maxCols).fill(` ${alignChar} `).join('|')+'|\n';
+  for(const row of dataRows)out+='|'+row.map(c=>` ${c} `).join('|')+'|\n';
+  outArea.value=out.trimEnd();
+  rowBadge.textContent=dataRows.length+' 行';colBadge.textContent=maxCols+' 列';
+}
+
+function parseMDTable(md){
+  const lines=md.split(/\r?\n/).map(l=>l.trim()).filter(l=>l.startsWith('|'));
+  if(lines.length<2)return null;
+  const parseRow=l=>l.replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
+  return{header:parseRow(lines[0]),rows:lines.slice(2).map(parseRow)};
+}
+
+function md2csv(){
+  const raw=inArea.value.trim();errMsg.textContent='';
+  if(!raw){outArea.value='';rowBadge.textContent='— 行';colBadge.textContent='— 列';return}
+  const parsed=parseMDTable(raw);
+  if(!parsed){errMsg.textContent='Markdownテーブルの形式が認識できません';outArea.value='';return}
+  const sep=outSepSel.value;
+  const esc=v=>v.includes(sep)||v.includes('"')||v.includes('\n')?`"${v.replace(/"/g,'""')}"`:v;
+  outArea.value=[parsed.header.map(esc).join(sep),...parsed.rows.map(r=>r.map(esc).join(sep))].join('\n');
+  rowBadge.textContent=parsed.rows.length+' 行';colBadge.textContent=parsed.header.length+' 列';
+}
+
+function convert(){mode==='csv2md'?csv2md():md2csv()}
+
+function setMode(m){
+  mode=m;
+  if(m==='csv2md'){
+    btnCSV.classList.add('active');btnMD.classList.remove('active');
+    csvOpts.classList.remove('hidden');mdOpts.classList.add('hidden');
+    inLabel.textContent='CSV 入力';outLabel.textContent='Markdown 出力';
+    inArea.value='name,age,city\nAlice,30,Tokyo\nBob,25,Osaka\nCharlie,35,Kyoto';
+  }else{
+    btnMD.classList.add('active');btnCSV.classList.remove('active');
+    mdOpts.classList.remove('hidden');csvOpts.classList.add('hidden');
+    inLabel.textContent='Markdown 入力';outLabel.textContent='CSV 出力';
+    inArea.value='| name | age | city |\n| :--- | :--- | :--- |\n| Alice | 30 | Tokyo |\n| Bob | 25 | Osaka |\n| Charlie | 35 | Kyoto |';
+  }
+  convert();
+}
+
+inArea.addEventListener('input',convert);
+sepSel.addEventListener('change',convert);alignSel.addEventListener('change',convert);
+headerChk.addEventListener('change',convert);outSepSel.addEventListener('change',convert);
+btnCSV.addEventListener('click',()=>setMode('csv2md'));
+btnMD.addEventListener('click',()=>setMode('md2csv'));
+
+copyBtn.addEventListener('click',()=>{
+  if(!outArea.value)return;
+  navigator.clipboard.writeText(outArea.value).then(()=>{
+    copyBtn.textContent='✓ 完了';
+    setTimeout(()=>{copyBtn.innerHTML='<i class="ti ti-copy" aria-hidden="true"></i> コピー'},1500);
+  });
+});
+
+dlBtn.addEventListener('click',()=>{
+  if(!outArea.value)return;
+  const ext=mode==='csv2md'?'md':'csv';
+  const mime=mode==='csv2md'?'text/markdown':'text/csv';
+  const blob=new Blob([outArea.value],{type:mime});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;a.download=`output.${ext}`;a.click();
+  URL.revokeObjectURL(url);
+});
+
+fileInput.addEventListener('change',e=>{
+  if(!e.target.files[0])return;
+  const r=new FileReader();r.onload=ev=>{inArea.value=ev.target.result;convert()};r.readAsText(e.target.files[0],'UTF-8');
+});
+
+setMode('csv2md');
+</script>
+</body>
+</html>
